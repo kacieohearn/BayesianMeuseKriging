@@ -13,6 +13,9 @@ library(tidyverse)
 library(geoR)
 library(gstat)
 library(INLA)
+library(gt)
+
+set.seed(0)
 ```
 
 
@@ -65,18 +68,27 @@ gridded(meuse.grid) <- TRUE
 ```{r}
 meuse.grid.poly <- as(meuse.grid, "SpatialPolygons") # making meuse.grid belong to the SpatialPolygons class
 meuse.bdy <- surveillance::unionSpatialPolygons(meuse.grid.poly)
+
+png("meuse_point_locs.png")
 plot(meuse.bdy)
 plot(meuse, add = TRUE, pch = 1)
+dev.off()
 ```
 
 ```{r}
 # plotting distance to river
+png("dist_to_river.png")
 spplot(meuse, "dist.m", do.log = FALSE, colorkey = TRUE)
+dev.off()
 
 # plotting lead concentration
+png("lead_concentration.png")
 spplot(meuse, "lead", do.log = TRUE, colorkey = FALSE)
+dev.off()
 
+png("lead_concentration_bubble.png")
 bubble(meuse, "lead", do.log = TRUE, key.space = "bottom")
+dev.off()
 ```
 
 Clearly lead concentration is higher near the river. What will that graph look like when we remove the main effect of distance to river?
@@ -90,12 +102,14 @@ meuse$fitted.lead = meuse$fitted.lead - mean(meuse$fitted.lead)
 
 meuse$resid.lead = residuals(lead.lm)
 
+png("fittedvals_resids.png")
 spplot(meuse, c("fitted.lead", "resid.lead"))
+dev.off()
 ```
 
 After removing the main effect of distance to river, there is still some inherent spatial pattern occuring in the residuals...
 
-Since these residuals are clearly not independent, we must take a different modeling approach and include a spatial random effect in our model to account for these 
+Since  these residuals are clearly not independent, we must take a different modeling approach and include a spatial random effect in our model to account for these 
 
 
 # Empirical Variogram
@@ -114,7 +128,9 @@ meuse_geodat <- as.geodata(
 
 empirical_variog <- variog(meuse_geodat, max.dist = 1500, estimator.type = 'classical')
 
+png("empirical_vario.png")
 plot(empirical_variog, main = "Semivariogram")
+dev.off()
 
 # checking for presence of anisotropy 
 #plot(variogram(lead ~ dist, data=meuse, alpha=c(0,45,90,135)))  # looks good enough
@@ -142,28 +158,31 @@ mesh <- fmesher::fm_mesh_2d_inla(loc = meuse@coords,
                                  offset = c(100, 250)) # 100 inner extension of mesh around meuse boundary, 250 outer extension
 
 # plotting mesh and adding the meuse boundary and observation points
+png("mesh.png")
 plot(mesh)
 plot(meuse.boundary, add = TRUE, col = rgb(0, 0, 1, 0.25), lwd = 2) # meuse boundary
 points(meuse@coords, pch = 16, col = rgb(1,0,0,0.2), cex = 0.9) # observation points
+dev.off()
 ```
 
 
 # Prior sensitivity tests
+
 ```{r}
 ######## Sensitivity of range prior #######
-
+sqrt(.3)
 # Short-range prior  
 spde_short_range <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2, # nu = 1
+  alpha = 1.5, 
   prior.range = c(500, 0.05), # P(phi < 500m) = 0.05
-  prior.sigma = c(0.5, 0.05) # P(sigma > 0.5) = 0.05
+  prior.sigma = c(0.5, 0.05) # P(sigma > sqrt(0.35)) = 0.05
 )
 
 # Medium-range prior
 spde_medium_range <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2,
+  alpha = 1.5,
   prior.range = c(1000, 0.05), # P(phi < 1000m) = 0.05
   prior.sigma = c(0.5, 0.05)
 )
@@ -171,31 +190,31 @@ spde_medium_range <- inla.spde2.pcmatern(
 # Long-range prior
 spde_long_range <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2,
+  alpha = 1.5,
   prior.range = c(2000, 0.05), # P(phi < 2000m) = 0.05 
   prior.sigma = c(0.5, 0.05)
 )
 
 
-######### Sensitivity of sigma (partial sill) priors ###########
+######### Sensitivity of sigma (sqrt of partial sill) priors ###########
 
 spde_small_sigma <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2, # nu = 1
+  alpha = 1.5,
   prior.range = c(1000, 0.05), # P(phi < 500m) = 0.05
-  prior.sigma = c(0.1, 0.05) # P(sigma > 0.1) = 0.05
+  prior.sigma = c(sqrt(0.05), 0.05) # P(sigma > 0.1^2) = 0.05
 )
 
 spde_medium_sigma <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2, # nu = 1
+  alpha = 1.5,
   prior.range = c(1000, 0.05), # P(phi < 500m) = 0.05
-  prior.sigma = c(0.5, 0.05) # P(sigma > 0.5) = 0.05
+  prior.sigma = c(sqrt(0.5), 0.05) # P(sigma > 0.5^2) = 0.05
 )
 
 spde_large_sigma <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2, # nu = 1
+  alpha = 1.5,
   prior.range = c(1000, 0.05), # P(phi < 500m) = 0.05
   prior.sigma = c(1, 0.05) # P(sigma > 1) = 0.05
 )
@@ -318,13 +337,135 @@ fit_small_sigma$summary.hyperpar
 fit_medium_sigma$summary.hyperpar
 fit_large_sigma$summary.hyperpar
 
-
-### MAKE SENSITIVITY ANALYSIS SUMMARY TABLE HERE ###
 ```
 
+Prior sensitivity analysis tables
+
+```{r}
+# sigma col, range col, intercept, dist, spatial effect col?
+
+# Extract posterior summaries from an INLA model
+extract_results <- function(model, model_name, range_prior, sigma_prior) {
+
+  fixed <- model$summary.fixed
+  hyper <- model$summary.hyperpar
+
+  # Identify spatial range and standard deviation rows
+  range_row <- grep("Range", rownames(hyper), ignore.case = TRUE)
+  sigma_row <- grep("Stdev|SD", rownames(hyper), ignore.case = TRUE)
+
+  tibble(
+    Model = model_name,
+    Range_prior = range_prior,
+    Sigma_prior = sigma_prior,
+
+    Intercept = fixed["Intercept", "mean"],
+    Intercept_lower = fixed["Intercept", "0.025quant"],
+    Intercept_upper = fixed["Intercept", "0.975quant"],
+
+    Dist = fixed["dist", "mean"],
+    Dist_lower = fixed["dist", "0.025quant"],
+    Dist_upper = fixed["dist", "0.975quant"],
+
+    Range = hyper[range_row[1], "mean"],
+    Range_lower = hyper[range_row[1], "0.025quant"],
+    Range_upper = hyper[range_row[1], "0.975quant"],
+
+    Sigma = hyper[sigma_row[1], "mean"],
+    Sigma_lower = hyper[sigma_row[1], "0.025quant"],
+    Sigma_upper = hyper[sigma_row[1], "0.975quant"],
+
+    DIC = model$dic$dic
+  )
+}
+
+# Combine all six models
+sensitivity_results <- bind_rows(
+
+  # Range prior sensitivity
+  extract_results(fit_short_range, "Short range", 500, 0.5),
+  extract_results(fit_medium_range, "Medium range", 1000, 0.5),
+  extract_results(fit_long_range, "Long range", 2000, 0.5),
+
+  # Sigma prior sensitivity
+  extract_results(fit_small_sigma, "Small sigma", 1000, 0.05),
+  extract_results(fit_medium_sigma, "Medium sigma", 1000, 0.5),
+  extract_results(fit_large_sigma, "Large sigma", 1000, 1)
+)
+
+# Display results
+sensitivity_results
 
 
-The sensitivity test for varying priors of sigma and the range (phi) show that the choice of prior has minimal effects on the model results for the fixed effects.
+
+table_formatted <- sensitivity_results %>%
+  mutate(
+    Intercept = sprintf("%.3f (%.3f, %.3f)",
+                        Intercept, Intercept_lower, Intercept_upper),
+
+    Dist = sprintf("%.3f (%.3f, %.3f)",
+                   Dist, Dist_lower, Dist_upper),
+
+    Range = sprintf("%.1f (%.1f, %.1f)",
+                    Range, Range_lower, Range_upper),
+
+    Sigma = sprintf("%.3f (%.3f, %.3f)",
+                    Sigma, Sigma_lower, Sigma_upper)
+  ) %>%
+  dplyr::select(
+    Model, Range_prior, Sigma_prior,
+    Intercept, Dist, Range, Sigma, DIC
+  ) %>%
+  rename(
+    `Range prior (m)` = Range_prior,
+    `Sigma prior` = Sigma_prior,
+    `Spatial range` = Range,
+    `Spatial SD` = Sigma
+  )
+
+sensitivity_table <- table_formatted %>%
+  gt() %>%
+  tab_header(
+    title = "Prior Sensitivity Analysis",
+    subtitle = "Spatial Model Posterior Estimates"
+  ) %>%
+  cols_label(
+    Model = "Model",
+    `Range prior (m)` = "Range Prior (m)",
+    `Sigma prior` = "Sigma Prior",
+    Intercept = "Intercept",
+    Dist = "Distance",
+    `Spatial range` = "Spatial Range",
+    `Spatial SD` = "Spatial SD",
+    DIC = "DIC"
+  ) %>%
+  fmt_number(
+    columns = DIC,
+    decimals = 2
+  ) %>%
+  tab_options(
+    table.font.size = 12,
+    heading.title.font.size = 16,
+    heading.subtitle.font.size = 12,
+    table.width = pct(100)
+  ) %>%
+  fmt_number(
+    columns = `Sigma prior`,
+    decimals = 2
+  ) %>%
+  fmt_number(
+    columns = DIC,
+    decimals = 1
+  )
+
+sensitivity_table
+
+gtsave(sensitivity_table, "sensitivity_analysis.pdf")
+
+```
+
+The sensitivity test for varying priors of sigma and the range (phi) show that the choice of prior has minimal effects on the model results.
+
 
 
 
@@ -337,7 +478,7 @@ We are looking at sigma, so a prior should be set on sigma as $Pr(\sigma > \sqrt
 ```{r}
 spde_final_model <- inla.spde2.pcmatern(
   mesh = mesh,
-  alpha = 2, # nu = 1
+  alpha = 1.5, # alpha = nu + d / 2 = 1 + 1/2 = 1.5...this is now an exponential variogram
   prior.range = c(500, 0.05), # P(phi < 500m) = 0.05
   prior.sigma = c(sqrt(0.3), 0.05) # P(sigma > sqrt(0.3)) = 0.05
 )
@@ -346,21 +487,90 @@ fit_final_model <- fit_spatial_model(spde_final_model)
 
 fit_final_model$summary.fixed
 fit_final_model$summary.random
+fit_final_model$summary.hyperpar
+fit_final_model$summary.random$spatial.field
+```
+
+```{r}
+# exponentiating dist coef to see effect on lead conc
+1-exp(fit_final_model$summary.fixed$mean[2])
+```
+
+
+The posterior mean for the distance coefficient is -2.24 (95% credible interval: (-2.98, -1.47)) indicating a strong negative association between distance to the Meuse River and log(lead concentration). For each additional kilometer from the river, the expected log(lead conc) decreases by 2.26 units, holding the spatial random effect constant. On the original lead concentration scale, this corresponds to an estimated decrease of approximately 89.4% per kilometer. This suggests that lead concentration tends to be substantially higher near the river
+
+
+
+Plotting results
+
+
+Plotting spatial random field (residual spatial variation after accounting for distance to river)
+```{r}
+# Extract indices corresponding to prediction locations
+pred_idx <- inla.stack.index(join.stack, tag = "pred")$data
+
+# Extract posterior mean of the linear predictor
+pred_mean <- fit_final_model$summary.linear.predictor$mean[pred_idx]
+
+# Extract posterior mean of the fixed-effects contribution
+fixed_mean <- fit_final_model$summary.fixed
+
+beta0 <- fixed_mean["Intercept", "mean"]
+beta_dist <- fixed_mean["dist", "mean"]
+
+fixed_effect <- beta0 + beta_dist * meuse.grid$dist
+
+# Isolate the spatial contribution
+spatial_mean <- pred_mean - fixed_effect
+
+# Add posterior mean spatial effect to grid
+meuse.grid$spatial_mean <- spatial_mean
+
+# Convert to SpatialPixelsDataFrame if needed
+gridded(meuse.grid) <- TRUE
+
+png(
+  "posterior_mean_spatial_field.png",
+  width = 1200,
+  height = 900,
+  res = 150
+)
+
+spplot(
+  meuse.grid,
+  "spatial_mean",
+  main = "Posterior Mean Spatial Random Field",
+  col.regions = colorRampPalette(
+    c("darkblue", "skyblue", "white", "salmon", "darkred")
+  )(100),
+  colorkey = TRUE
+)
+
+dev.off()
 ```
 
 
 
-The posterior mean for distance is -2.26, and it appears to have a meaningfully strong relationship with the log(lead) concentration. Thus, for each one meter increase in distance, the log(lead) concentration decreases by 2.26 units.
+Plotting prediction surface (shows predicted log(lead conc) across the entire study area incorporating both the distance effect and spatial random field)
 
+```{r}
+# Extract posterior mean predictions
+meuse.grid$predicted_loglead <-
+  fit_final_model$summary.linear.predictor$mean[pred_idx]
 
+png("predicted_lead_surface.png",
+    width = 1200, height = 900, res = 150)
 
+spplot(
+  meuse.grid,
+  "predicted_loglead",
+  main = "Predicted Log(Lead) Concentration",
+  col.regions = viridisLite::viridis(100),
+  colorkey = TRUE
+)
 
-
-
-
-
-
-
+dev.off()
+```
 
 
 
